@@ -1,5 +1,9 @@
 # A fair test kit for Villa's spiral fitter
 
+The Herculaneum scrolls were burned in AD 79 and are too fragile to open. The Vesuvius Challenge unrolls them on a computer instead. Villa's spiral fitter is one of the programs that does it. This kit tells you whether a change to that program really helps, or just got lucky.
+
+![Four changes judged by compare.py: two clear gains, one not proven, one refused](results/verdicts.png)
+
 You change the fitter and the score goes up. Was it your change? I got this wrong twice.
 
 - **Another setup misled me.** I compared my patched fits with published scores and won on all three seeds in one region. Then I ran the baseline myself. On seed 1 it scored 2.01 points higher than the published one, and my win was gone.
