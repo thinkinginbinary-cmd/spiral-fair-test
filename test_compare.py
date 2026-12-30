@@ -83,6 +83,7 @@ class Refusals(unittest.TestCase):
         diff = '--- a/{0}\n+++ b/{0}\n'
         for base, cand, text in (
                 (TRACKS, TRACKS, ''),                                  # nothing to compare
+                ({}, {'input_use_tracks': False}, ''),                 # the same, spelled out
                 (ADAPTIVE, ADAPTIVE, PATCH),                           # baseline uses the patch
                 (TRACKS, ADAPTIVE, ''),                                # setting without its patch
                 (TRACKS, TRACKS | {'track_radius': 1}, ''),            # no such setting

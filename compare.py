@@ -309,10 +309,12 @@ def check_test(base, cand, patch_text, noise_check=False):
                 raise Refused(f'{arm}: Villa has no setting called {key}')
             if key in known and not same_type(value, known[key]):
                 raise Refused(f'{arm}: {key} should look like {known[key]!r}, not {value!r}')
-    same = base == cand and not patch_text
+    # Writing out a default is no change. Both arms start with tracks off, whatever Villa's default is.
+    defaults = known | {'input_use_tracks': False}
+    same = defaults | base == defaults | cand and not patch_text
     if same and not noise_check:
         raise Refused('baseline and candidate are the same; use --noise-check if you mean it')
-    if noise_check and not same:
+    if noise_check and (not same or base != cand):
         raise Refused('--noise-check needs the same settings twice and no patch')
 
 
