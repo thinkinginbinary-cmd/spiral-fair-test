@@ -170,7 +170,8 @@ def pair(fits, arms, seeds=None):
             if b.setup != c.setup:
                 raise Refused(f'baseline from another setup, seed {b.seed}: '
                               f'{b.arm} ran on {b.setup}, {c.arm} on {c.setup}')
-        result[key] = {'pairs': pairs, 'left_out': sorted(seen - use)}
+        # Every seed that was planned, finished or asked for, but has no finished pair here.
+        result[key] = {'pairs': pairs, 'left_out': sorted((seen | set(seeds or ())) - set(base))}
     return result
 
 

@@ -117,6 +117,17 @@ class Rule(unittest.TestCase):
             f.planned = (1, 2, 3, 4, 5)
         self.assertEqual(answer(data), ('not proven', [5]))
 
+    def test_asking_for_a_missing_seed_does_not_hide_it(self):
+        rows = [row(a, s, arcs=n + s % 2) for s in (1, 2, 3) for a, n in (('baseline', 200), ('candidate', 230))]
+        for planned, seeds, missing in (((1, 2, 3, 4), None, [4]), ((1, 2, 3, 4), [1, 2, 3, 4], [4]),
+                                        ((1, 2, 3, 4), [1, 2, 3], [4]), ((), [1, 2, 3, 9], [9]),
+                                        ((1, 2, 3), [1, 2, 3], [])):
+            with self.subTest(planned=planned, seeds=seeds):
+                group = pair(fits(*rows, planned=planned), Refusals.arms, seeds)[13400, 30000]
+                self.assertEqual(group['left_out'], missing)
+                diffs = [c.score - b.score for b, c in group['pairs']]
+                self.assertEqual(verdict(diffs, group['left_out'])[0], 'not proven' if missing else 'clear gain')
+
     def test_table(self):
         try:
             from scipy.stats import t
