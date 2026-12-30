@@ -1,0 +1,181 @@
+diff --git a/spiral-fitting/config.py b/spiral-fitting/config.py
+index ff9174b..6be1e1a 100644
+--- a/spiral-fitting/config.py
++++ b/spiral-fitting/config.py
+@@ -687,6 +687,7 @@ class Config:
+         self.track_dt_within_track_norm_p = 3.0
+         self.track_dt_norm_p = 0.5
+         self.track_dt_loss_margin = 0.025
++        self.track_adaptive_weighting = False
+         self.dense_grad_mag_encode_scale = 1000.0
+         self.dense_grad_mag_factor = 0.25
+         self.dense_spacing_integration_steps = 8
+diff --git a/spiral-fitting/fit_spiral.py b/spiral-fitting/fit_spiral.py
+index ce48fda..4a36de8 100644
+--- a/spiral-fitting/fit_spiral.py
++++ b/spiral-fitting/fit_spiral.py
+@@ -5161,6 +5161,7 @@ class FitContext:
+                 self.config,
+                 compute_dt=compute_track_dt,
+                 dt_target_cache=track_dt_target_cache,
++                iteration=iteration,
+             ):
+                 weight = (
+                     self.config['loss_weight_track_radius']
+diff --git a/spiral-fitting/tests/test_adaptive_track_weights.py b/spiral-fitting/tests/test_adaptive_track_weights.py
+new file mode 100644
+index 0000000..e6c4858
+--- /dev/null
++++ b/spiral-fitting/tests/test_adaptive_track_weights.py
+@@ -0,0 +1,72 @@
++"""track_adaptive_weighting: off is the stock loss, on reweights with mean one."""
++import numpy as np
++import torch
++
++from config import Config
++from tracks import (
++    _adaptive_track_weights, iter_track_losses, prepare_main_phase_tracks)
++
++
++class _Shift:
++    def __init__(self, parameter, sign=1.0):
++        self.parameter, self.sign = parameter, sign
++
++    def __call__(self, points):
++        return points + self.parameter * self.sign
++
++    @property
++    def inv(self):
++        return _Shift(self.parameter, -self.sign)
++
++
++def _losses(iteration=0, **overrides):
++    # Every third track drifts across windings; the others keep their radius.
++    rng = np.random.default_rng(0)
++    z = np.arange(40)
++    tracks = []
++    for i in range(12):
++        angle = rng.uniform(0, 6) + z * 0.01
++        radius = rng.uniform(100, 400) + (z if i % 3 == 0 else 0 * z)
++        tracks.append(np.stack(
++            [4 * z, radius * np.sin(angle), radius * np.cos(angle)], 1))
++    prepared = prepare_main_phase_tracks(
++        [t.astype(np.float32) for t in tracks], None, 0.0, 'cpu')
++    cfg = {
++        'sample_count_tracks_per_step': 12,
++        'sample_count_track_points_per_step': 12,
++        'track_radius_loss_margin': 0.025, 'track_radius_target': 'mean',
++        'track_radius_within_norm_p': 6.0, 'track_dt_loss_margin': 0.025,
++        'track_dt_within_track_norm_p': 3.0, 'track_dt_norm_p': 0.5,
++    } | overrides
++    shift = torch.tensor(0.2, requires_grad=True)
++    torch.manual_seed(3)
++    parts = [v for _, v in iter_track_losses(
++        _Shift(shift), torch.tensor(10.0), prepared, cfg, iteration=iteration)]
++    sum(parts).backward()
++    return torch.stack([p.detach() for p in parts]), shift.grad
++
++
++def test_off_by_default_and_unchanged():
++    assert Config().track_adaptive_weighting is False
++    for a, b in zip(_losses(20000), _losses(20000, track_adaptive_weighting=False)):
++        assert torch.equal(a, b)
++
++
++def test_warmup_matches_stock():
++    for a, b in zip(_losses(0), _losses(5000, track_adaptive_weighting=True)):
++        torch.testing.assert_close(a, b)
++
++
++def test_on_reduces_the_pull_of_an_inconsistent_track():
++    stock, _ = _losses(20000)
++    adaptive, _ = _losses(20000, track_adaptive_weighting=True)
++    assert adaptive[0] < stock[0]
++
++
++def test_weights_have_mean_one_and_fall_with_disagreement():
++    loss = torch.tensor([0.0, 5.0, 10.0, 30.0], requires_grad=True)
++    weights = _adaptive_track_weights(loss, torch.tensor(10.0), 10000)
++    assert not weights.requires_grad
++    torch.testing.assert_close(weights.mean(), torch.tensor(1.0))
++    assert (weights.diff() < 0).all()
++    torch.testing.assert_close(weights[1] / weights[0], torch.tensor(0.625))
+diff --git a/spiral-fitting/tracks.py b/spiral-fitting/tracks.py
+index 5707b3c..98d9421 100644
+--- a/spiral-fitting/tracks.py
++++ b/spiral-fitting/tracks.py
+@@ -2812,7 +2812,7 @@ def _grouped_radius_targets(
+ 
+ def _grouped_same_radius_loss(
+         shifted_radii, target_values, row_id, group_id, row_slot,
+-        num_groups, group_width, dr_per_winding, cfg):
++        num_groups, group_width, dr_per_winding, cfg, reduce=True):
+     target_mode = cfg['track_radius_target']
+     if target_mode not in ('mean', 'median'):
+         raise ValueError(
+@@ -2838,7 +2838,24 @@ def _grouped_same_radius_loss(
+     per_group = sums / counts.clamp(min=1)
+     if within_p != 1.0:
+         per_group = per_group ** (1.0 / within_p)
+-    return per_group.mean(), targets, hinged
++    return (per_group.mean() if reduce else per_group), targets, hinged
++
++
++def _adaptive_track_weights(per_group_radius_loss, dr_per_winding, iteration):
++    """Detached mean-one weights that trust self-consistent track groups more.
++
++    A group whose points already agree on one winding gets relative weight 1;
++    the weight falls towards 0.25 as its radius loss grows past half a winding.
++    The weights phase in linearly over iterations 5000 to 10000. Dividing by
++    the mean fixes the average weight, not the loss: groups with large losses
++    get the small weights, so the total pull of the tracks goes down.
++    """
++    strength = min(1.0, max(0.0, (int(iteration) - 5000) / 5000.0))
++    residual = per_group_radius_loss.detach() / (
++        dr_per_winding.detach().abs().clamp_min(1.e-5).reshape(()))
++    weights = (1.0 - strength) + strength * (
++        0.25 + 0.75 / (1.0 + (residual / 0.5).square()))
++    return weights / weights.mean().clamp_min(1.e-6)
+ 
+ 
+ def _crossing_row_alignments(
+@@ -2855,7 +2872,7 @@ def _crossing_row_alignments(
+     return row_alignment
+ 
+ 
+-def iter_track_losses(slice_to_spiral_transform, dr_per_winding, prepared_tracks, cfg, compute_dt=True, dt_target_cache=None):
++def iter_track_losses(slice_to_spiral_transform, dr_per_winding, prepared_tracks, cfg, compute_dt=True, dt_target_cache=None, iteration=0):
+     """Yield radius then DT losses so the caller can backward them separately.
+ 
+     The DT target is detached before its inverse transform, so its graph does
+@@ -2906,11 +2923,16 @@ def iter_track_losses(slice_to_spiral_transform, dr_per_winding, prepared_tracks
+ 
+     dt_hinge_margin = dr_per_winding.detach() * cfg['track_dt_loss_margin']
+     target_values = shifted_radii[sample['target_flat_idx']]
++    adaptive = cfg.get('track_adaptive_weighting', False)
+     radius_loss, group_radius_targets, diagnostic_radius = \
+         _grouped_same_radius_loss(
+             shifted_radii, target_values, row_id, group_id,
+             sample['row_slot'], num_groups, sample['group_width'],
+-            dr_per_winding, cfg)
++            dr_per_winding, cfg, reduce=not adaptive)
++    if adaptive:
++        group_weights = _adaptive_track_weights(
++            radius_loss, dr_per_winding, iteration)
++        radius_loss = (group_weights * radius_loss).mean()
+     if diagnostics_enabled():
+         diagnostic_radius_target = group_radius_targets[group_id[row_id]]
+         diagnostic_target_radii = radius_from_unwrapped_shifted(
+@@ -2974,7 +2996,11 @@ def iter_track_losses(slice_to_spiral_transform, dr_per_winding, prepared_tracks
+     sums.scatter_add_(0, flat_group_id, point_distances ** within_p)
+     counts.scatter_add_(0, flat_group_id, torch.ones_like(point_distances))
+     group_losses = (sums / counts.clamp(min=1)) ** (1 / within_p)
+-    dt_loss = _aggregate_dt_track_losses(group_losses, across_p)
++    if adaptive:
++        # Weights have mean one, so this is a weighted power mean.
++        dt_loss = (group_weights * group_losses ** across_p).mean() ** (1 / across_p)
++    else:
++        dt_loss = _aggregate_dt_track_losses(group_losses, across_p)
+     record_loss_samples('track_dt', target_spiral_zyxs, point_distances, None)
+ 
+     yield 'track_dt', dt_loss

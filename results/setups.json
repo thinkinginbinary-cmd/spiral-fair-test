@@ -1,0 +1,36 @@
+{
+  "region1-seed1.csv": {
+    "z_begin": 9900,
+    "setup": "author's Colab, 30 December 2026, fits made together (region 1, seed 1)"
+  },
+  "region2-seed1.csv": {
+    "z_begin": 13400,
+    "setup": "author's Colab, 30 December 2026, fits made together (region 2, seed 1)"
+  },
+  "region2-seed2.csv": {
+    "z_begin": 13400,
+    "setup": "author's Colab, 30 December 2026, fits made together (region 2, seed 2)"
+  },
+  "late.csv": {
+    "z_begin": 13400,
+    "setup": "author's Colab L4 session for late tracks, 29-30 December 2026"
+  },
+  "first-runs-region1.csv": {
+    "z_begin": 9900,
+    "setup_by_arm": {
+      "published": "onesheet's published runs",
+      "adaptive": "author's first runs, earlier patch version"
+    }
+  },
+  "first-runs-region2.csv": {
+    "z_begin": 13400,
+    "setup_by_arm": {
+      "published": "onesheet's published runs",
+      "adaptive": "author's first runs, earlier patch version"
+    }
+  },
+  "onesheet-region1.csv": {
+    "z_begin": 9900,
+    "setup": "onesheet's published runs (machine not recorded here)"
+  }
+}

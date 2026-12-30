@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+hybrid3174/
+*.ckpt
+*.npz
+.venv/
+region1/
+region2/
+fair-test/
+my-test/
+ct-cache/

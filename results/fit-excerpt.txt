@@ -1,0 +1,32 @@
+|   0  NVIDIA L4                      Off |   00000000:00:03.0 Off |                    0 |
+Test arcs 8 273
+Starting /content/hybrid3174/none-30000-1 Tue Dec 29 23:46:11 2026
+Starting /content/hybrid3174/none-30000-1/eval_pcls Wed Dec 30 00:47:08 2026
+/same_windings.json 8 0.8901098901098901 243 273
+/fibers/ 264 0.4440867632405917 5794 13047
+/relative_windings.json 19 0.8888888888888888 128 144
+mean 0.7410285140797902
+Test arcs 8 273
+Starting /content/hybrid3174/adaptive-35000-1 Wed Dec 30 00:47:51 2026
+Starting /content/hybrid3174/adaptive-35000-1/eval_pcls Wed Dec 30 01:04:44 2026
+/same_windings.json 8 0.9084249084249084 248 273
+/fibers/ 264 0.5117651567410133 6677 13047
+/relative_windings.json 19 0.8958333333333334 129 144
+mean 0.7720077994997517
+['resuming from /content/hybrid3174/none-30000-1/checkpoint_fitted.ckpt at iteration 30000', 'ADAPT 30000 0.33202770352363586 1.0 1.306246042251587', 'ADAPT 34999 0.2974260449409485 1.0 1.0994396209716797']
+Test arcs 8 273
+Starting /content/hybrid3174/all-35000-1 Wed Dec 30 01:05:25 2026
+Starting /content/hybrid3174/all-35000-1/eval_pcls Wed Dec 30 01:18:20 2026
+/same_windings.json 8 0.9377289377289377 256 273
+/fibers/ 264 0.5152142254924503 6722 13047
+/relative_windings.json 19 0.8958333333333334 129 144
+mean 0.7829254988515738
+['resuming from /content/hybrid3174/none-30000-1/checkpoint_fitted.ckpt at iteration 30000']
+Test arcs 8 273
+Starting /content/hybrid3174/none-35000-1 Wed Dec 30 01:19:00 2026
+Starting /content/hybrid3174/none-35000-1/eval_pcls Wed Dec 30 01:27:49 2026
+/same_windings.json 8 0.9157509157509157 250 273
+/fibers/ 264 0.45167471449375335 5893 13047
+/relative_windings.json 19 0.9097222222222222 131 144
+mean 0.7590492841556303
+['resuming from /content/hybrid3174/none-30000-1/checkpoint_fitted.ckpt at iteration 30000']
