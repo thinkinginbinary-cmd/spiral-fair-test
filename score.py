@@ -39,7 +39,7 @@ def report(root):
         if current[0] != arcs or (signature and current != signature):
             raise ValueError(f'Unexpected evaluation set {current}')
         signature = current
-        if '35000' in arm:
+        if arm.rsplit('-', 2)[1] == '35000':
             log = (d/'fit.log').read_text()
             if 'none-30000-1/checkpoint_fitted.ckpt at iteration 30000' not in log:
                 raise ValueError(f'Check resume path for {arm}')

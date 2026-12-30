@@ -23,7 +23,10 @@ import statistics
 import subprocess
 import sys
 
+import uuid
+
 import score
+from provenance import annotations, digest, receipt
 
 HERE = Path(__file__).resolve().parent
 KINDS = ('Human arcs', 'Fibers', 'Winding annotations')
@@ -31,11 +34,19 @@ COLUMNS = (('arcs_ok', 'arcs_n'), ('fibers_ok', 'fibers_n'), ('wind_ok', 'wind_n
 ARC_POINTS = {9900: 1229, 13400: 273}
 MIN_SEEDS = 3
 STEPS, SMOKE_STEPS = 30000, 500
-RULE = (f'"Clear" needs at least {MIN_SEEDS} seeds and a 95% range (paired t) for the average '
-        'difference that stays on one side of zero; everything else is "not proven".')
+RULE = (f'A clear verdict requires complete run evidence, all planned seeds (at least {MIN_SEEDS}), '
+        f'{STEPS:,} or more steps and a paired 95% interval excluding zero. '
+        'Noise checks are reported separately.')
 # Two-sided 95% points of Student's t for 1 to 29 degrees of freedom. The last one is used beyond that.
-T95 = (12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228, 2.201, 2.179, 2.160, 2.145,
-       2.131, 2.120, 2.110, 2.101, 2.093, 2.086, 2.080, 2.074, 2.069, 2.064, 2.060, 2.056, 2.052, 2.048, 2.045)
+# Rounded upward to keep the test conservative near zero.
+T95 = (
+    12.706204737, 4.302652730, 3.182446306, 2.776445106, 2.570581836,
+    2.446911852, 2.364624252, 2.306004136, 2.262157163, 2.228138852,
+    2.200985161, 2.178812830, 2.160368657, 2.144786688, 2.131449546,
+    2.119905300, 2.109815578, 2.100922041, 2.093024055, 2.085963448,
+    2.079613845, 2.073873068, 2.068657611, 2.063898562, 2.059538553,
+    2.055529439, 2.051830517, 2.048407142, 2.045229643,
+)
 # Settings that would change the test itself or show the fit the held-out annotations.
 LOCKED = re.compile(r'z_begin|z_end|optimizer_random_seed|optimizer_num_training_steps|'
                     r'input_use_fiber.*|input_use_pcl_.*|pcl_.*')
@@ -59,6 +70,8 @@ class Fit:
     source: str
     test: object = None   # overrides and patch, when compare.py made the fit
     planned: tuple = ()   # every seed that was planned, when compare.py made the fit
+    batch: tuple = ()      # seeds assigned to this launch, a subset of planned
+    launch: str = None
     points: object = None  # each held-out collection with its size, when the folder is there
 
 
@@ -74,7 +87,7 @@ def make_fit(row, region, setup, source, **extra):
         saved = float(row['macro_pct'])
     except (KeyError, TypeError, AttributeError, ValueError, ZeroDivisionError) as e:
         raise Refused(f'{source}: needs the count columns that score.py writes ({e!r})')
-    if abs(value - saved) > 1e-6:
+    if not math.isfinite(saved) or abs(value - saved) > 1e-6:
         raise Refused(f'{source}: {row["arm"]} says {saved}, but its counts give {value}')
     if counts[0][1] != ARC_POINTS.get(region):
         raise Refused(f'{source}: {counts[0][1]} arc points do not belong to region {region}')
@@ -88,13 +101,25 @@ def read_csv(path):
     if not meta:
         raise Refused(f'{path.name}: nothing says which machine made these fits. Add it to {notes}')
     fits = []
-    for row in csv.DictReader(path.read_text().splitlines()):
+    rows = list(csv.DictReader(path.read_text().splitlines()))
+    if ('launch' in meta or 'checksum' in meta) and not meta.get('evidence'):
+        raise Refused(f'{path}: missing evidence')
+    if 'evidence' in meta:
+        payload = {k: v for k, v in meta.items() if k != 'checksum'}
+        if digest([payload, rows]) != meta.get('checksum'):
+            raise Refused(f'{path}: exported counts or metadata changed')
+    for row in rows:
         arm = (row.get('arm') or '').rsplit('-', 2)[0]
         setup = meta.get('setup') or meta.get('setup_by_arm', {}).get(arm)
         if not setup:
             raise Refused(f'{path.name}: no setup is given for {arm}')
-        fits.append(make_fit(row, meta['z_begin'], setup, path.name, test=meta.get('test'),
-                             planned=tuple(meta.get('planned_seeds', ()))))
+        fit = make_fit(row, meta['z_begin'], setup, path.name, test=meta.get('test'),
+                       planned=tuple(meta.get('planned_seeds', ())))
+        if 'evidence' in meta:
+            fit.points = meta['evidence'][row['arm']]
+            fit.launch = meta['launch']
+            fit.batch = tuple(meta['batch'])
+        fits.append(fit)
     return fits
 
 
@@ -108,6 +133,7 @@ def read_folder(root):
     except (OSError, ValueError) as e:
         raise Refused(f'{root}: {e}')
     fits = []
+    inputs = None
     for row in csv.DictReader(io.StringIO(out.getvalue())):
         d = root / row['arm']
         if not (d / 'compare.json').exists():
@@ -120,6 +146,23 @@ def read_folder(root):
                        planned=tuple(info['planned_seeds']), points=points)
         if config['optimizer_random_seed'] != fit.seed or config['z_begin'] != region:
             raise Refused(f'{d}: config.json has another seed or region than the folder name')
+        if config.get('optimizer_num_training_steps') != fit.steps or config.get('z_end') != region + 1000:
+            raise Refused(f'{d}: training steps or region end disagree with the report')
+        if 'launch' in info:
+            if not info['launch']:
+                raise Refused(f'{d}: missing launch ID')
+            if inputs is None:
+                inputs = annotations(root)
+            evaluation = json.loads((d / 'eval_pcls/compare.json').read_text())
+            if evaluation.get('setup') != info['setup']:
+                raise Refused(f'{d}: scoring metadata records another setup')
+            if json.loads((d / 'completed.json').read_text()) != receipt(d, inputs):
+                raise Refused(f'{d}: training, scoring or annotation evidence changed')
+            if evaluation != info:
+                raise Refused(f'{d}: scoring metadata differs from training')
+            fit.points = digest([inputs, points])
+            fit.launch = info['launch']
+            fit.batch = tuple(info['batch'])
         fits.append(fit)
     return fits
 
@@ -129,7 +172,10 @@ def load(paths):
     for path in map(Path, paths):
         if not path.exists():
             raise Refused(f'{path} does not exist')
-        fits += read_folder(path) if path.is_dir() else read_csv(path)
+        try:
+            fits += read_folder(path) if path.is_dir() else read_csv(path)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, ZeroDivisionError) as e:
+            raise Refused(f'{path}: incomplete or invalid evidence ({e})') from e
     return fits
 
 
@@ -154,7 +200,7 @@ def pair(fits, arms, seeds=None):
         seen = set(sides[0]) | set(sides[1]) | {s for f in everyone for s in f.planned}
         use = seen & set(seeds) if seeds else set(sides[0]) | set(sides[1])
         base, cand = (sorted(use & set(side)) for side in sides)
-        if base != cand or not use:
+        if base != cand or not base:
             raise Refused(f'different seeds in region {key[0]}, {key[1]} steps: '
                           f'{arms[0]} has {base}, {arms[1]} has {cand}')
         chosen = [f for f in everyone if f.seed in use]
@@ -162,6 +208,16 @@ def pair(fits, arms, seeds=None):
                             ('settings or patch', lambda f: f.test)):
             if any(value(f) != value(chosen[0]) for f in chosen):
                 raise Refused(f'different {name} within region {key[0]}')
+        if any(f.launch for f in everyone):
+            plan = everyone[0].planned
+            owners = {}
+            for f in everyone:
+                if (not f.launch or not f.points or not f.test or f.planned != plan or
+                        f.seed not in f.batch or not set(f.batch) <= set(plan)):
+                    raise Refused('incomplete evidence or different seed plans; use a shared --plan')
+                for seed in f.batch:
+                    if owners.setdefault(seed, f.launch) != f.launch:
+                        raise Refused(f'seed {seed} assigned to separate launches')
         listed = [f.points for f in chosen if f.points is not None]
         if any(p != listed[0] for p in listed):
             raise Refused(f'different held-out set within region {key[0]}: same totals, other collections')
@@ -170,7 +226,7 @@ def pair(fits, arms, seeds=None):
             if b.setup != c.setup:
                 raise Refused(f'baseline from another setup, seed {b.seed}: '
                               f'{b.arm} ran on {b.setup}, {c.arm} on {c.setup}')
-        result[key] = {'pairs': pairs, 'left_out': sorted(seen - use)}
+        result[key] = {'pairs': pairs, 'left_out': sorted((seen | set(seeds or ())) - set(base))}
     return result
 
 
@@ -212,6 +268,22 @@ def report(groups, arms):
         pairs = group['pairs']
         diffs = [c.score - b.score for b, c in pairs]
         word, why = verdict(diffs, group['left_out'], steps)
+        first = pairs[0][0]
+        test = first.test or {}
+        if not isinstance(test, dict):
+            raise Refused("invalid test metadata")
+        noise = test.get('noise_check') or (test.get('baseline') == test.get('candidate')
+                                             and not test.get('patch') and 'baseline' in test)
+        if noise:
+            if not first.launch:
+                why = 'unverified historical data'
+            elif word.startswith('clear'):
+                why = 'systematic difference detected'
+            else:
+                why = f'no systematic difference established ({why})'
+            word = 'noise check'
+        elif not first.launch and word.startswith('clear'):
+            word, why = 'unverified', 'historical counts lack complete run evidence'
         lines += ['', f'## z {region}-{region + 1000}, {steps:,} steps', '',
                   f'**Verdict: {word}** ({why})', '',
                   '| Seed | Baseline score | Candidate score | Difference |', '|---:|---:|---:|---:|']
@@ -223,6 +295,10 @@ def report(groups, arms):
             lines += ['', f'Average difference {statistics.fmean(diffs):+.2f} points, '
                       f'95% range {low:+.2f} to {high:+.2f}.',
                       f'The baseline alone moves {max(base) - min(base):.2f} points between seeds.']
+        if not first.launch:
+            lines += ['', 'Historical data: setup and held-out identity are unverified.']
+        else:
+            lines += ['', f'Planned seeds: {list(first.planned)}. Held-out fingerprint: `{first.points}`.']
         lines += ['', '| Annotation type | Seed | Baseline | Candidate | Difference |', '|---|---:|---:|---:|---:|']
         for i, kind in enumerate(KINDS):
             for b, c in pairs:
@@ -235,7 +311,6 @@ def report(groups, arms):
         for b, _ in pairs:
             setup = b.setup if isinstance(b.setup, str) else json.dumps(b.setup, sort_keys=True)
             lines.append(f'- Seed {b.seed}: {b.source}, setup: {setup}')
-        test = pairs[0][0].test
         if test:
             lines += ['', f'Test: `{json.dumps(test, sort_keys=True)}`']
     return '\n'.join(lines) + '\n'
@@ -288,10 +363,13 @@ def check_test(base, cand, patch_text, noise_check=False):
                 raise Refused(f'{arm}: Villa has no setting called {key}')
             if key in known and not same_type(value, known[key]):
                 raise Refused(f'{arm}: {key} should look like {known[key]!r}, not {value!r}')
-    same = base == cand and not patch_text
+    # compare.py starts both arms with tracks off, even if Villa defaults change.
+    from fit import BASE
+    defaults = known | BASE | {'input_use_tracks': False, 'input_use_verified_patches': True}
+    same = (defaults | base) == (defaults | cand) and not patch_text
     if same and not noise_check:
         raise Refused('baseline and candidate are the same; use --noise-check if you mean it')
-    if noise_check and not same:
+    if noise_check and (not same or base != cand):
         raise Refused('--noise-check needs the same settings twice and no patch')
 
 
@@ -303,23 +381,55 @@ def machine():
     except (OSError, subprocess.CalledProcessError) as e:
         raise Refused(f'no NVIDIA GPU found: {e}')
     gpus = [[part.strip() for part in line.split(',')] for line in out.strip().splitlines()]
-    code = b''.join((HERE / f).read_bytes() for f in ('run.py', 'fit.py', 'score.py'))
+    code = b''.join((HERE / f).read_bytes() for f in ('run.py', 'fit.py', 'score.py', 'provenance.py', 'compare.py'))
     digest = lambda data: hashlib.sha256(data).hexdigest()[:12]
     return {'gpu': [g[0] for g in gpus], 'driver': gpus[0][1],
             'gpu_id': digest(''.join(g[2] for g in gpus).encode()), 'code': digest(code)}
 
 
+def seed_plan(path, region, seeds):
+    if not path:
+        return sorted(seeds)
+    try:
+        plan = json.loads(Path(path).read_text())
+        planned = plan['seeds']
+        if (plan['region'] != region or not isinstance(planned, list) or
+                any(type(n) is not int or n < 0 for n in planned) or
+                len(set(planned)) != len(planned) or not set(seeds) <= set(planned)):
+            raise ValueError('check region, unique seeds and requested subset')
+        return sorted(planned)
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        raise Refused(f'invalid plan: {e}') from e
+
+
+def export_counts(root, info, region, fits):
+    # Serialize only the counts that passed the folder checks.
+    out = io.StringIO()
+    writer = csv.writer(out)
+    writer.writerow(['arm', *(key for columns in COLUMNS for key in columns), 'macro_pct'])
+    for f in fits:
+        writer.writerow([f'{f.arm}-{f.steps}-{f.seed}', *(x for pair in f.counts for x in pair), f.score])
+    counts = out.getvalue()
+    evidence = {f'{f.arm}-{f.steps}-{f.seed}': f.points for f in fits}
+    meta = dict(info, z_begin=region, evidence=evidence)
+    meta['checksum'] = digest([meta, list(csv.DictReader(io.StringIO(counts)))])
+    (root / 'counts.csv').write_text(counts)
+    (root / 'setups.json').write_text(json.dumps({'counts.csv': meta}, indent=1))
+
+
 def run(args):
     seeds = args.seeds
+    planned = seed_plan(args.plan, args.region, seeds)
     base, cand = overrides(args.baseline), overrides(args.candidate)
     patch = Path(args.patch).resolve() if args.patch else None
     if patch and not patch.is_file():
         raise Refused(f'{patch} does not exist')
     data = patch.read_bytes() if patch else b''
     check_test(base, cand, data.decode(), args.noise_check)
-    test = {'baseline': base, 'candidate': cand,
+    test = {'noise_check': args.noise_check, 'baseline': base, 'candidate': cand,
             'patch': {'file': patch.name, 'sha256': hashlib.sha256(data).hexdigest()} if patch else None}
     print(f'{2 * len(seeds)} fits: seeds {seeds}, baseline then candidate for each, region {args.region}')
+    print('Planned seeds:', planned)
     print(json.dumps(test, indent=1))
     if args.smoke_test:
         print(f'Smoke test: {SMOKE_STEPS} steps per fit. The scores mean nothing.')
@@ -329,7 +439,8 @@ def run(args):
         print('Dry run: settings are fine, nothing was started.')
         return
     root = Path(args.out).resolve()
-    info = {'setup': machine(), 'planned_seeds': seeds, 'test': test}
+    info = {'setup': machine(), 'planned_seeds': planned, 'batch': seeds,
+            'test': test, 'launch': uuid.uuid4().hex}
     env = dict(os.environ, FIT_ROOT=str(root), EXPERIMENT={9900: 'early1', 13400: 'early2'}[args.region],
                STEPS=str(SMOKE_STEPS if args.smoke_test else STEPS),
                SEEDS=','.join(map(str, seeds)), ARMS='baseline,candidate', PATCH=str(patch or ''),
@@ -337,18 +448,18 @@ def run(args):
                    'baseline': {'config': base, 'patched': False},
                    'candidate': {'config': cand, 'patched': bool(patch)}}))
     subprocess.run([sys.executable, str(HERE / 'run.py')], env=env, check=True)
-    out = io.StringIO()
-    with contextlib.redirect_stdout(out):
-        score.report(root)
-    (root / 'counts.csv').write_text(out.getvalue())
-    (root / 'setups.json').write_text(json.dumps({'counts.csv': {'z_begin': args.region, **info}}, indent=1))
-    text = report(pair(read_folder(root), ('baseline', 'candidate')), ('baseline', 'candidate'))
+    fits = load([root])
+    arms = ('baseline', 'candidate')
+    text = report(pair(fits, arms), arms)
+    export_counts(root, info, args.region, fits)
     (root / 'report.md').write_text(text)
     print(text)
 
 
 def seed_list(text):
     seeds = [int(s) for s in text.split(',')]
+    if any(n < 0 for n in seeds):
+        raise argparse.ArgumentTypeError('negative seed')
     if len(set(seeds)) != len(seeds):
         raise argparse.ArgumentTypeError('a seed is listed twice')
     return seeds
@@ -360,6 +471,7 @@ def main(argv=None):
     p = commands.add_parser('run', help='run both arms on this machine, then report')
     p.add_argument('--region', type=int, choices=sorted(ARC_POINTS), required=True, help='first z slice')
     p.add_argument('--seeds', type=seed_list, required=True, help='for example 1,2,3')
+    p.add_argument('--plan', help='shared JSON region and seed list across launches')
     p.add_argument('--baseline', required=True, help='JSON file or text with config overrides')
     p.add_argument('--candidate', required=True, help='JSON file or text with config overrides')
     p.add_argument('--patch', help='git diff for the candidate only')
@@ -372,7 +484,7 @@ def main(argv=None):
     p = commands.add_parser('report', help='report on finished folders or saved counts, no GPU')
     p.add_argument('paths', nargs='+')
     p.add_argument('--arms', nargs=2, metavar=('BASELINE', 'CANDIDATE'), default=('baseline', 'candidate'))
-    p.add_argument('--seeds', type=seed_list, help='use only these seeds; the verdict is then never "clear"')
+    p.add_argument('--seeds', type=seed_list, help='select seeds; omitted or missing seeds prevent a clear verdict')
     p.add_argument('--out', help='also write the report to this file')
     args = parser.parse_args(argv)
     try:

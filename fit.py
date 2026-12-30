@@ -67,6 +67,12 @@ def run(arm, steps, seed=1, score=False):
         if arm == 'adaptive':
             cfg['track_adaptive_weighting'] = True
     env = dict(os.environ, FIT_SPIRAL_RUN_DIR=str(path), FIT_SPIRAL_CONFIG_OVERRIDES=json.dumps(cfg), FIT_SPIRAL_SKIP_SAVE_MESH='1', WANDB_MODE='disabled', PYTHONUNBUFFERED='1', OMP_NUM_THREADS='2')
+    env.pop('FIT_SPIRAL_RESUME_PATH', None)
+    if score and own:
+        from provenance import annotations, receipt
+        inputs = annotations(R)
+        if not (out / 'checkpoint_fitted.ckpt').stat().st_size:
+            raise ValueError('empty checkpoint')
     if score:
         env['FIT_SPIRAL_RESUME_PATH'] = str(out / 'checkpoint_fitted.ckpt')
     elif steps == 35000:
@@ -84,6 +90,15 @@ def run(arm, steps, seed=1, score=False):
             scores.append(sum((r['satisfied_points'] for r in group)) / sum((r['total_points'] for r in group)))
             print(key, len(group), scores[-1], sum((r['satisfied_points'] for r in group)), sum((r['total_points'] for r in group)))
         print('mean', sum(scores) / 3)
+        if own:
+            expected = f"resuming from {env['FIT_SPIRAL_RESUME_PATH']} at iteration {steps}"
+            if expected not in (path / 'fit.log').read_text().splitlines():
+                raise ValueError(f'scoring did not confirm checkpoint at iteration {steps}')
+            if annotations(R) != inputs:
+                raise ValueError('annotations changed during scoring')
+            (out / 'completed.json').write_text(json.dumps(receipt(out, inputs)))
+
+
 if __name__ == '__main__':
     roots()
     for arm in sys.argv[2:]:

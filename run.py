@@ -38,6 +38,7 @@ for f in tasks.values():
     f.result()
 import shutil
 shutil.copy2(HERE / 'fit.py', R / 'adaptive.py')
+shutil.copy2(HERE / 'provenance.py', R / 'provenance.py')
 shutil.copytree(R / 'villa/spiral-fitting', R / 'adaptive-fit', ignore=shutil.ignore_patterns('.venv', '__pycache__', '.git'))
 PATCH = os.environ.get('PATCH', str(HERE / 'adaptive.patch'))  # compare.py may pass another patch, or none
 if PATCH:

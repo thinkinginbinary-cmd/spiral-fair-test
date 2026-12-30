@@ -7,16 +7,16 @@ You change the fitter and the score goes up. Was it your change? I got this wron
 
 `compare.py` runs a baseline and a candidate on the same machine with the same seeds. It scores them on human annotations the fit never saw, then says **clear gain**, **clear loss** or **not proven**.
 
-It can also say yes. Here it is on four comparisons, all from z 9900–10900 or z 13400–14400 of PHercParis4:
+The practical decision was to leave adaptive weighting off. The second seed reversed the first seed’s result. Here are four comparisons from z 9900–10900 or z 13400–14400 of PHercParis4:
 
 | Change tested | Seeds | Average difference | Verdict |
 |---|---:|---:|---|
-| Keep every track, against no tracks † | 3 | +9.84 | **clear gain** |
-| Keep every track, against dropping those within 16 voxels of a patch † | 3 | +11.22 | **clear gain** |
+| Keep every track, against no tracks † | 3 | +9.84 | **unverified** |
+| Keep every track, against dropping those within 16 voxels of a patch † | 3 | +11.22 | **unverified** |
 | My patch, against published scores from another setup | 3 | – | **refused** |
 | My patch, against every track kept (z 13400–14400) | 2 | +1.50 | **not proven** |
 
-† [onesheet's](https://github.com/praysimanjuntak/onesheet) fits and finding, not mine. The tool only judges their [published counts](results/onesheet-region1.csv). I assume their fits share one setup, because the scores do not say.
+† [onesheet's](https://github.com/praysimanjuntak/onesheet) fits and finding, not mine. Both paired intervals are above zero in their [published counts](results/onesheet-region1.csv). The historical files lack launch records and held-out fingerprints, so the tool reports the differences as unverified.
 
 ## Use it
 
@@ -26,7 +26,7 @@ See a report from my saved results. No GPU, no installs:
 python compare.py report results/region2-seed1.csv results/region2-seed2.csv --arms all adaptive
 ```
 
-The two clear gains (use `sixteen` instead of `none` for the second):
+Recompute the two historical differences (use `sixteen` instead of `none` for the second):
 
 ```bash
 python compare.py report results/onesheet-region1.csv --arms none all
@@ -42,7 +42,7 @@ python compare.py run --region 13400 --seeds 1,2,3 \
 
 The two JSON files hold fitter settings. The patch is optional and only the candidate gets it. Add `--smoke-test` for a quick trial (500 steps, scores mean nothing), or `--dry-run` to check the settings without a GPU.
 
-**The rule:** "clear" needs at least 3 seeds and a 95% range for the average difference that stays on one side of zero.
+**Decision rule.** A clear result requires complete run records, at least 30,000 steps, all planned seeds (at least three) and a paired 95% t interval strictly on one side of zero. This interval describes one comparison. Trying many changes and reporting only the best one can still produce a false positive.
 
 **It refuses** different seeds, different held-out sets, and a baseline from another setup. My first "win" is refused:
 
@@ -50,7 +50,7 @@ The two JSON files hold fitter settings. The patch is optional and only the cand
 python compare.py report results/first-runs-region1.csv --arms published adaptive
 ```
 
-Without that check, the rule would have called it a clear gain.
+The paired interval alone would have suggested a gain.
 
 ## My results
 
@@ -86,12 +86,33 @@ What failed:
 - Both arms run in one launch, seed by seed: baseline, then candidate. Each fit saves the GPU, driver and code version it ran on. Pairs must match.
 - The candidate cannot change the region, seed, steps or held-out inputs. Misspelled settings are refused before any GPU time.
 - Both arms are scored by the same unpatched Villa code. So a patch may change how the fit learns, but not how the model maps points.
-- Leaving out a seed you planned or finished means the verdict can never be "clear".
+- Each completed fit records the held-out file hashes in a combined fingerprint. Scoring must load the expected checkpoint at the requested iteration. The folder reader checks the region, seed, training steps, configuration and scoring records.
+- Keep `counts.csv` and `setups.json` together. The export includes the held-out fingerprint, collection signature, experiment settings, launch ID and seed plan. Editing the counts or metadata invalidates the checksum.
+- Missing requested or planned seeds block a clear verdict. Selecting only absent seeds produces a refusal. Identical settings under `--noise-check` receive a separate noise report.
 - Regions are judged one by one and never averaged.
 
 One fit with scoring took about 55 to 80 minutes in my Colab runs, so three seeds take 6 to 8 hours. Three is the minimum, not a promise. In z 13400–14400 my two seeds were so far apart that small gains would need many more.
 
 If a run stops early, `compare.py report my-test --seeds 1,2` still shows the finished pairs, as "not proven".
+
+### Split a run across GPU sessions
+
+Before starting, save `plan.json` with the full seed list and region. Publish it alongside the experiment so others can see what you intended to run.
+
+```json
+{"region": 13400, "seeds": [1, 2, 3, 4]}
+```
+
+```bash
+for batch in 1,2 3,4; do
+    python compare.py run --region 13400 --plan plan.json --seeds "$batch" \
+        --baseline configs/every-track.json --candidate configs/every-track-adaptive.json \
+        --patch adaptive.patch --out "run-$batch"
+done
+python compare.py report run-1,2/counts.csv run-3,4/counts.csv
+```
+
+Each launch records the whole plan. Both arms of a seed must come from the same launch. Separate launches must cover disjoint seed batches. Without `--plan`, the launch's own seeds form its plan. The tool cannot discover undisclosed experiments or authenticate deliberately fabricated files. Checksums detect ordinary edits and mismatches. Review patches separately for data leakage.
 
 **Limits.** The kit knows two regions of one scroll and one Villa version, 5a4388f. A patch written for newer Villa must be ported to it first. For my own saved results, [setups.json](results/setups.json) is my word: those runs did not record the machine. New runs do.
 
@@ -161,6 +182,7 @@ You need Linux, an NVIDIA GPU, Python 3.11+, uv, git, patch, curl and 90 GB of f
 ```bash
 python -m pip install -r requirements.txt
 python -m unittest        # CPU only
+python -m unittest test_stress  # 65,536 seed combinations and 10,200 near-cutoff checks
 
 # My runs, as I made them
 EXPERIMENT=early1 SEEDS=1 FIT_ROOT="$PWD/region1" python run.py

@@ -2,7 +2,7 @@
 
 Baseline: `all`. Candidate: `adaptive`.
 
-Rule: "Clear" needs at least 3 seeds and a 95% range (paired t) for the average difference that stays on one side of zero; everything else is "not proven".
+Rule: A clear verdict requires complete run evidence, all planned seeds (at least 3), 30,000 or more steps and a paired 95% interval excluding zero. Noise checks are reported separately.
 
 Regions are judged one by one and never averaged together.
 
@@ -13,6 +13,8 @@ Regions are judged one by one and never averaged together.
 | Seed | Baseline score | Candidate score | Difference |
 |---:|---:|---:|---:|
 | 1 | 66.75% | 66.10% | -0.66 |
+
+Historical data: setup and held-out identity are unverified.
 
 | Annotation type | Seed | Baseline | Candidate | Difference |
 |---|---:|---:|---:|---:|
@@ -33,6 +35,8 @@ Regions are judged one by one and never averaged together.
 
 Average difference +1.50 points, 95% range -19.31 to +22.32.
 The baseline alone moves 2.74 points between seeds.
+
+Historical data: setup and held-out identity are unverified.
 
 | Annotation type | Seed | Baseline | Candidate | Difference |
 |---|---:|---:|---:|---:|

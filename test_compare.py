@@ -217,6 +217,7 @@ if __name__ == '__main__':
         (out/'checkpoint_fitted.ckpt').write_text(str(200 + gain + cfg['optimizer_random_seed']))
     else:
         assert cfg['input_use_fibers'] and not cfg['input_use_tracks']
+        print('resuming from', model, 'at iteration', os.getenv('FAKE_ITERATION', cfg['optimizer_num_training_steps']))
         arcs = int(Path(model).read_text())
         rows = [('same_windings.json', arcs, 273), ('fibers/a.json', 50, 100), ('relative_windings.json', 90, 144)]
         rows = [dict(id=i, source_file='/x/eval/' + s, satisfied_points=k, total_points=n)
@@ -234,6 +235,9 @@ from pathlib import Path
 def main():
     Path('data').mkdir(exist_ok=True)
     if 'normals' in sys.argv:
+        Path('data/eval_fibers').mkdir()
+        Path('data/eval_fibers/a.json').write_text('{}')
+        Path('data/relative_windings.json').write_text('{}')
         arc = lambda n: {'points': {str(i): {'p': [i, 0, 13500.0]} for i in range(n)}}
         Path('data/same_windings.json').write_text(json.dumps({'vc_pointcollections_json_version': '1',
             'collections': {str(i): arc(35 if i == 0 else 34) for i in range(8)}}))
@@ -295,6 +299,21 @@ class WholeRun(unittest.TestCase):
             for path in (root, root / 'counts.csv'):
                 group = pair(load([path]), Refusals.arms)[13400, 30000]
                 self.assertEqual([c.counts[0][0] - b.counts[0][0] for b, c in group['pairs']], [30, 30, 30])
+                self.assertIn('Verdict: clear gain', compare.report({(13400, 30000): group}, Refusals.arms))
+            # Evidence must survive reloading, even when aggregate totals are unchanged.
+            folder = root / 'baseline-30000-1'
+            for file, key, value, reason in (
+                    (folder / 'config.json', 'optimizer_num_training_steps', 500, 'training steps'),
+                    (folder / 'config.json', 'z_end', 14500, 'region end'),
+                    (folder / 'eval_pcls/config.json', 'z_end', 14500, 'evidence changed'),
+                    (root / 'eval/fibers/a.json', 'coordinate', 123, 'evidence changed'),
+                    (folder / 'completed.json', 'annotations', 'other', 'evidence changed')):
+                with self.subTest(file=file, key=key):
+                    saved = file.read_text()
+                    file.write_text(json.dumps(json.loads(saved) | {key: value}))
+                    with self.assertRaisesRegex(Refused, reason):
+                        load([root])
+                    file.write_text(saved)
             # A baseline swapped in from another machine is refused.
             file = root / 'baseline-30000-2/compare.json'
             saved = file.read_text()
@@ -320,6 +339,15 @@ class WholeRun(unittest.TestCase):
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
             self.assertIn('**Verdict: not proven** (smoke test', (tmp / 'smoke/report.md').read_text())
             self.assertTrue((tmp / 'smoke/candidate-500-3').is_dir())
+            # A mislabeled short checkpoint must fail before any report is exported.
+            bad = tmp / 'bad'
+            done = subprocess.run(
+                [sys.executable, HERE / 'compare.py', 'run', '--region', '13400', '--seeds', '1',
+                 '--baseline', '{}', '--candidate', json.dumps(TRACKS), '--out', bad],
+                cwd=tmp, env=env | {'FAKE_ITERATION': '500'}, capture_output=True, text=True)
+            self.assertNotEqual(done.returncode, 0)
+            self.assertIn('scoring did not confirm checkpoint', (bad / 'baseline-30000-1.log').read_text())
+            self.assertFalse((bad / 'counts.csv').exists())
 
 
 if __name__ == '__main__':
