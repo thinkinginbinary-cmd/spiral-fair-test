@@ -20,6 +20,8 @@ Regions are judged one by one and never averaged together.
 | Fibers | 1 | 5,618 of 13,628 (41.22%) | 5,612 of 13,628 (41.18%) | -0.04 |
 | Winding annotations | 1 | 125 of 166 (75.30%) | 121 of 166 (72.89%) | -2.41 |
 
+Held-out set: only the totals match. These saved counts do not say which annotations were used, so that part is taken on trust.
+
 - Seed 1: region1-seed1.csv, setup: author's Colab, 30 December 2026, fits made together (region 1, seed 1)
 
 ## z 13400-14400, 30,000 steps
@@ -42,6 +44,8 @@ The baseline alone moves 2.74 points between seeds.
 | Fibers | 2 | 6,409 of 13,047 (49.12%) | 6,361 of 13,047 (48.75%) | -0.37 |
 | Winding annotations | 1 | 96 of 144 (66.67%) | 99 of 144 (68.75%) | +2.08 |
 | Winding annotations | 2 | 98 of 144 (68.06%) | 99 of 144 (68.75%) | +0.69 |
+
+Held-out set: only the totals match. These saved counts do not say which annotations were used, so that part is taken on trust.
 
 - Seed 1: region2-seed1.csv, setup: author's Colab, 30 December 2026, fits made together (region 2, seed 1)
 - Seed 2: region2-seed2.csv, setup: author's Colab, 30 December 2026, fits made together (region 2, seed 2)

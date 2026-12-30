@@ -34,8 +34,11 @@ STEPS, SMOKE_STEPS = 30000, 500
 RULE = (f'"Clear" needs at least {MIN_SEEDS} seeds and a 95% range (paired t) for the average '
         'difference that stays on one side of zero; everything else is "not proven".')
 # Two-sided 95% points of Student's t for 1 to 29 degrees of freedom. The last one is used beyond that.
-T95 = (12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228, 2.201, 2.179, 2.160, 2.145,
-       2.131, 2.120, 2.110, 2.101, 2.093, 2.086, 2.080, 2.074, 2.069, 2.064, 2.060, 2.056, 2.052, 2.048, 2.045)
+# Rounded up, so rounding can never turn a verdict into 'clear'.
+T95 = (12.706205, 4.302653, 3.182447, 2.776446, 2.570582, 2.446912, 2.364625, 2.306005,
+       2.262158, 2.228139, 2.200986, 2.178813, 2.160369, 2.144787, 2.131450, 2.119906,
+       2.109816, 2.100923, 2.093025, 2.085964, 2.079614, 2.073874, 2.068658, 2.063899,
+       2.059539, 2.055530, 2.051831, 2.048408, 2.045230)
 # Settings that would change the test itself or show the fit the held-out annotations.
 LOCKED = re.compile(r'z_begin|z_end|optimizer_random_seed|optimizer_num_training_steps|'
                     r'input_use_fiber.*|input_use_pcl_.*|pcl_.*')
@@ -59,7 +62,7 @@ class Fit:
     source: str
     test: object = None   # overrides and patch, when compare.py made the fit
     planned: tuple = ()   # every seed that was planned, when compare.py made the fit
-    points: object = None  # each held-out collection with its size, when the folder is there
+    held_out: object = None  # fingerprint of the held-out collections; None if nobody saved one
 
 
 # ---------------------------------------------------------------- reading
@@ -94,6 +97,7 @@ def read_csv(path):
         if not setup:
             raise Refused(f'{path.name}: no setup is given for {arm}')
         fits.append(make_fit(row, meta['z_begin'], setup, path.name, test=meta.get('test'),
+                             held_out=meta.get('held_out', {}).get(row['arm']),
                              planned=tuple(meta.get('planned_seeds', ()))))
     return fits
 
@@ -117,9 +121,12 @@ def read_folder(root):
         rows = json.loads((d / 'eval_pcls/satisfied_fitted.json').read_text())['pcls']
         points = sorted([Path(r['source_file']).name, str(r.get('id')), r['total_points']] for r in rows)
         fit = make_fit(row, region, info['setup'], root.name, test=info['test'],
-                       planned=tuple(info['planned_seeds']), points=points)
+                       planned=tuple(info['planned_seeds']),
+                       held_out=hashlib.sha256(json.dumps(points).encode()).hexdigest()[:16])
         if config['optimizer_random_seed'] != fit.seed or config['z_begin'] != region:
             raise Refused(f'{d}: config.json has another seed or region than the folder name')
+        if config['z_end'] != region + 1000 or config['optimizer_num_training_steps'] != fit.steps:
+            raise Refused(f'{d}: config.json has another region end or number of steps than the folder name')
         fits.append(fit)
     return fits
 
@@ -154,7 +161,7 @@ def pair(fits, arms, seeds=None):
         seen = set(sides[0]) | set(sides[1]) | {s for f in everyone for s in f.planned}
         use = seen & set(seeds) if seeds else set(sides[0]) | set(sides[1])
         base, cand = (sorted(use & set(side)) for side in sides)
-        if base != cand or not use:
+        if base != cand or not base:
             raise Refused(f'different seeds in region {key[0]}, {key[1]} steps: '
                           f'{arms[0]} has {base}, {arms[1]} has {cand}')
         chosen = [f for f in everyone if f.seed in use]
@@ -162,8 +169,8 @@ def pair(fits, arms, seeds=None):
                             ('settings or patch', lambda f: f.test)):
             if any(value(f) != value(chosen[0]) for f in chosen):
                 raise Refused(f'different {name} within region {key[0]}')
-        listed = [f.points for f in chosen if f.points is not None]
-        if any(p != listed[0] for p in listed):
+        prints = {f.held_out for f in chosen}
+        if len(prints - {None}) > 1:
             raise Refused(f'different held-out set within region {key[0]}: same totals, other collections')
         pairs = [(sides[0][s], sides[1][s]) for s in base]
         for b, c in pairs:
@@ -171,8 +178,13 @@ def pair(fits, arms, seeds=None):
                 raise Refused(f'baseline from another setup, seed {b.seed}: '
                               f'{b.arm} ran on {b.setup}, {c.arm} on {c.setup}')
         # Every seed that was planned, finished or asked for, but has no finished pair here.
-        result[key] = {'pairs': pairs, 'left_out': sorted((seen | set(seeds or ())) - set(base))}
+        result[key] = {'pairs': pairs, 'left_out': sorted((seen | set(seeds or ())) - set(base)),
+                       'held_out_checked': None not in prints, 'noise_check': is_noise_check(chosen[0].test)}
     return result
+
+
+def is_noise_check(test):
+    return bool(test) and test['baseline'] == test['candidate'] and not test['patch']
 
 
 # -------------------------------------------------------------- reporting
@@ -213,6 +225,11 @@ def report(groups, arms):
         pairs = group['pairs']
         diffs = [c.score - b.score for b, c in pairs]
         word, why = verdict(diffs, group['left_out'], steps)
+        if group['noise_check']:
+            why = 'same settings twice, so this shows how far scores move by themselves'
+            if word != 'not proven':
+                why = 'same settings twice, yet the range leaves out zero: check the setup before trusting it'
+            word = 'noise check'
         lines += ['', f'## z {region}-{region + 1000}, {steps:,} steps', '',
                   f'**Verdict: {word}** ({why})', '',
                   '| Seed | Baseline score | Candidate score | Difference |', '|---:|---:|---:|---:|']
@@ -231,6 +248,9 @@ def report(groups, arms):
                 lines.append(f'| {kind} | {b.seed} | {bk:,} of {n:,} ({pct(b.counts[i]):.2f}%) | '
                              f'{ck:,} of {n:,} ({pct(c.counts[i]):.2f}%) | {pct(c.counts[i]) - pct(b.counts[i]):+.2f} |')
         lines.append('')
+        if not group['held_out_checked']:
+            lines += ['Held-out set: only the totals match. These saved counts do not say which annotations '
+                      'were used, so that part is taken on trust.', '']
         if group['left_out']:
             lines.append(f'Seeds left out: {", ".join(map(str, group["left_out"]))}.')
         for b, _ in pairs:
@@ -341,9 +361,12 @@ def run(args):
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
         score.report(root)
+    fits = read_folder(root)
     (root / 'counts.csv').write_text(out.getvalue())
-    (root / 'setups.json').write_text(json.dumps({'counts.csv': {'z_begin': args.region, **info}}, indent=1))
-    text = report(pair(read_folder(root), ('baseline', 'candidate')), ('baseline', 'candidate'))
+    prints = {f'{f.arm}-{f.steps}-{f.seed}': f.held_out for f in fits}
+    (root / 'setups.json').write_text(json.dumps(
+        {'counts.csv': {'z_begin': args.region, 'held_out': prints, **info}}, indent=1))
+    text = report(pair(fits, ('baseline', 'candidate')), ('baseline', 'candidate'))
     (root / 'report.md').write_text(text)
     print(text)
 

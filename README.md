@@ -86,14 +86,16 @@ What failed:
 - Both arms run in one launch, seed by seed: baseline, then candidate. Each fit saves the GPU, driver and code version it ran on. Pairs must match.
 - The candidate cannot change the region, seed, steps or held-out inputs. Misspelled settings are refused before any GPU time.
 - Both arms are scored by the same unpatched Villa code. So a patch may change how the fit learns, but not how the model maps points.
-- Leaving out a seed you planned or finished means the verdict can never be "clear".
+- Leaving out a seed you planned, finished or asked for means the verdict can never be "clear".
+- Exported counts keep a fingerprint of the held-out annotations. Older counts without one, like mine and onesheet's in `results/`, are marked in the report: only their totals are checked.
+- Running the same settings twice gives "noise check", never a gain.
 - Regions are judged one by one and never averaged.
 
 One fit with scoring took about 55 to 80 minutes in my Colab runs, so three seeds take 6 to 8 hours. Three is the minimum, not a promise. In z 13400–14400 my two seeds were so far apart that small gains would need many more.
 
 If a run stops early, `compare.py report my-test --seeds 1,2` still shows the finished pairs, as "not proven".
 
-**Limits.** The kit knows two regions of one scroll and one Villa version, 5a4388f. A patch written for newer Villa must be ported to it first. For my own saved results, [setups.json](results/setups.json) is my word: those runs did not record the machine. New runs do.
+**Limits.** The kit cannot see an experiment you never show it. If you ran other seeds in another folder, report them too. It also trusts the files it reads, so it stops mistakes, not cheating. The kit knows two regions of one scroll and one Villa version, 5a4388f. A patch written for newer Villa must be ported to it first. For my own saved results, [setups.json](results/setups.json) is my word: those runs did not record the machine. New runs do.
 
 ## Scores against another setup
 

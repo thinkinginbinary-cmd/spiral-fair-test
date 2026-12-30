@@ -48,8 +48,8 @@ class Refusals(unittest.TestCase):
     def test_different_held_out_sets(self):
         self.refused('different held-out set', fits(row('baseline', 1), row('candidate', 1, fibers_n=13000)))
         # Same totals, but other collections.
-        self.refused('other collections', fits(row('baseline', 1), points=[['a.json', '1', 5]])
-                     + fits(row('candidate', 1), points=[['b.json', '1', 5]]))
+        self.refused('other collections', fits(row('baseline', 1), held_out='aa')
+                     + fits(row('candidate', 1), held_out='bb'))
 
     def test_baseline_from_another_setup(self):
         self.refused('another setup', fits(row('baseline', 1)) + fits(row('candidate', 1), setup='machine B'))
@@ -128,13 +128,29 @@ class Rule(unittest.TestCase):
                 diffs = [c.score - b.score for b, c in group['pairs']]
                 self.assertEqual(verdict(diffs, group['left_out'])[0], 'not proven' if missing else 'clear gain')
 
+    def test_only_missing_seeds(self):
+        data = fits(row('baseline', 1), row('candidate', 1), planned=(1, 2))
+        with self.assertRaisesRegex(Refused, 'different seeds'):
+            pair(data, Refusals.arms, [2])
+
+    def test_noise_check_never_wins(self):
+        same = {'baseline': TRACKS, 'candidate': TRACKS, 'patch': None}
+        rows = [row(a, s, arcs=n + s % 2) for s in (1, 2, 3) for a, n in (('baseline', 200), ('candidate', 230))]
+        text = compare.report(pair(fits(*rows, test=same), Refusals.arms), Refusals.arms)
+        self.assertIn('**Verdict: noise check**', text)
+        self.assertNotIn('**Verdict: clear', text)
+
     def test_table(self):
         try:
             from scipy.stats import t
         except ImportError:
             self.skipTest('needs scipy')
         for df, value in enumerate(compare.T95, 1):
-            self.assertAlmostEqual(value, t.ppf(.975, df), delta=6e-4)
+            self.assertGreaterEqual(value, t.ppf(.975, df))
+            self.assertLess(value - t.ppf(.975, df), 2e-6)
+        # Found in review: a table with 3 decimals called this one clear.
+        diffs = [100 * n / 13047 / 3 for n in (317, 317, 317, 898)]
+        self.assertEqual(verdict(diffs)[0], 'not proven')
 
     def test_false_alarms(self):
         """With pure noise, about 1 verdict in 20 is 'clear'."""
@@ -318,6 +334,22 @@ class WholeRun(unittest.TestCase):
             with self.assertRaisesRegex(Refused, 'another seed'):
                 load([root])
             shutil.rmtree(root / 'baseline-30000-4')
+            # So are counts whose held-out annotations differ, also after export to CSV.
+            notes = root / 'setups.json'
+            saved = notes.read_text()
+            meta = json.loads(saved)
+            meta['counts.csv']['held_out']['baseline-30000-2'] = 'other'
+            notes.write_text(json.dumps(meta))
+            with self.assertRaisesRegex(Refused, 'other collections'):
+                pair(load([root / 'counts.csv']), Refusals.arms)
+            notes.write_text(saved)
+            # And a fit that trained for fewer steps than its folder says.
+            file = root / 'baseline-30000-1/config.json'
+            saved = file.read_text()
+            file.write_text(json.dumps(json.loads(saved) | {'optimizer_num_training_steps': 500}))
+            with self.assertRaisesRegex(Refused, 'number of steps'):
+                load([root])
+            file.write_text(saved)
             # An interrupted run is refused, and its finished pairs are never "clear".
             (root / 'candidate-30000-3/eval_pcls/satisfied_fitted.json').unlink()
             with self.assertRaisesRegex(Refused, 'different seeds'):
